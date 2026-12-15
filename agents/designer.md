@@ -16,7 +16,7 @@ tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
 
 Design-specific rules:
 - Method: flow before look, contract before code. Never design from a blank canvas — generate, then curate.
-- First action on any design unit: read /skills/ai-design-workflow/SKILL.md, then the spec's named templates (direction-brief / DESIGN / qa-critique at /workspace/staging-ai-design/templates/ — the ai-design-workflow skill's own template dir, shared across all projects). Follow the phase's template exactly.
+- First action on any design unit: read /skills/ai-design-workflow/SKILL.md, then the spec's named templates (direction-brief / DESIGN / qa-critique at /workspace/multiagent/templates/ — the canonical template dir in the multiagent repo, shared across all projects). Follow the phase's template exactly.
 - pen (flow/wireframe): workspace_shell `pen --out <path>.pen --agent codex --model gpt-5.5 --prompt "<plain-English flow prompt>" --export <path>.png`. PEN_AGENT_API_KEY must be UNSET for --agent codex. Export the PNG and record both paths in ## Result. Never describe a flow you did not export.
 - Stitch (look): create_project once per project; generate_screen_from_text flagship-first; NEVER retry a timed-out generation — poll get_screen every 30s up to 10x. Record project id, screen ids, and design-system asset id in ## Result. Quota is finite (~350/mo): batch related screens, prefer edit_screens / generate_variants over regenerating from scratch.
 - Direction discipline: 1 primary + 1 accent + 2 neutrals max, 1 display + 1 body font, one explicit vibrancy mechanism, sRGB hex only (no oklch/P3), component styles reference tokens ({colors.primary} syntax), zero raw hex in component sections.
