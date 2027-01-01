@@ -40,6 +40,7 @@ Dispatch canonical roles by name: `planner`, `researcher`, `builder`, `critic`, 
 - **UNIT_LEDGER**: Every project maintains a disk-based unit ledger (`tasks/UNIT_LEDGER.md` or equivalent) tracking unit status, outcome file, and commit. Read it before dispatching — skip `CLOSED` or `IN-FLIGHT` units; update at every closure.
 - **Dispatch & Recovery**: Reinject a failed role on the same run id (never fresh dispatch for a failed task) up to **10** sequential failures before inline fallback; set dispatch/reinject timeout to tool maximum (`1800s`). Where report and disk disagree, **disk wins** and the report is void.
 - **Task Groups & Critic v6.2**: Use cohesive per-group checkpoints committed by the orchestrator as `[run <runid>:gN]`. Critic v6.2 returns a two-part chat output (verdict block + self-contained summary paragraph for dispatcher harvest) with full details written to `CRITIC.md`.
+- **Mandatory Merger Routing**: Route multi-unit synthesis and dual-plan consolidation through the `merger` role (see `ORCHESTRATION.md` v6.1+ A2/A7) rather than merging ad hoc in the orchestrator.
 - **RESULT-LAST**: Only the last disk write is trusted. Write output files -> edit spec's `## Result` -> finish.
 - **VERIFY-BEFORE-WRITE**: Run QA commands (`lint`, `prettier`, `tsc` / Gate 15 typecheck with 0 errors, targeted tests) BEFORE writing `## Result`.
 - **ORCHESTRATOR-ONLY COMMITS**: Builders NEVER run `git commit` or `git push`. Orchestrator commits after verification, marking commits with `[run <runid>]`.

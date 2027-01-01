@@ -3,7 +3,8 @@
     One-shot setup script to configure Multi-Agent Dev Environment across VS Code harnesses.
 .DESCRIPTION
     Installs required tooling (uv, npm CLIs), configures Antigravity / VS Code MCP endpoints, seeds
-    sub-agent roles for Antigravity, Claude Code, Kilo Code, and Codex, and establishes shared workspace policies.
+    sub-agent roles (core 6 + Impeccable specialists) for Antigravity, Claude Code, Kilo Code, and
+    Codex, syncs shared skills (including Impeccable) and knowledge, and establishes workspace policies.
 #>
 
 [CmdletBinding()]
@@ -13,8 +14,9 @@ param (
 
 $ErrorActionPreference = 'Stop'
 
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
 $setupRepoRoot = (Get-Item "$PSScriptRoot\..").FullName
-$envRepoName = (Get-Item "$PSScriptRoot\..").Name
 
 if ([string]::IsNullOrWhiteSpace($TargetWorkspace)) {
     if ($PWD.Path -eq $setupRepoRoot) {
@@ -28,11 +30,56 @@ Write-Host "=== Setting up Multi-Agent Environment ===" -ForegroundColor Cyan
 Write-Host "  Setup Repository : $setupRepoRoot" -ForegroundColor Gray
 Write-Host "  Target Workspace : $TargetWorkspace" -ForegroundColor Gray
 
-function Get-CleanBody([string]$text) {
-    if ($text -match '(?s)^---\r?\n.*?\r?\n---\r?\n*(.*)$') {
-        return $matches[1]
+function Read-Utf8([string]$path) {
+    return [System.IO.File]::ReadAllText($path, $utf8NoBom)
+}
+
+function Write-Utf8NoBom([string]$path, [string]$content) {
+    $parent = Split-Path -Parent $path
+    if (-not [string]::IsNullOrEmpty($parent) -and -not (Test-Path $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
-    return $text
+    [System.IO.File]::WriteAllText($path, $content, $utf8NoBom)
+}
+
+function Parse-Markdown([string]$text) {
+    if ($text -match '(?s)^---\r?\n(.*?)\r?\n---\r?\n*(.*)$') {
+        return @{
+            Frontmatter = $matches[1]
+            Body        = $matches[2]
+        }
+    }
+    return @{
+        Frontmatter = ""
+        Body        = $text
+    }
+}
+
+function Get-YamlField([string]$frontmatter, [string]$field, [string]$default = "") {
+    if ($frontmatter -match "(?m)^$([regex]::Escape($field)):\s*(.+)$") {
+        return $matches[1].Trim()
+    }
+    return $default
+}
+
+function Format-DisplayName([string]$id) {
+    $parts = $id -split '-'
+    return ($parts | ForEach-Object {
+        if ($_.Length -gt 0) { $_.Substring(0, 1).ToUpper() + $_.Substring(1) } else { $_ }
+    }) -join ' '
+}
+
+$envAgentsDir = Join-Path $setupRepoRoot "agents"
+$srcClaudeAgents = Join-Path $setupRepoRoot ".claude\agents"
+$srcSkills = Join-Path $setupRepoRoot "skills"
+$srcClaudeSkills = Join-Path $setupRepoRoot ".claude\skills"
+$roles = @("planner", "researcher", "builder", "critic", "designer", "merger")
+$defaultTools = "[read_file, edit_file, write_file, run_command, manage_task, search_web]"
+
+# Discover all agent markdown files in agents/ (core 6 + impeccable-* specialists)
+$allAgentFiles = @()
+if (Test-Path $envAgentsDir) {
+    $allAgentFiles = Get-ChildItem -Path $envAgentsDir -Filter "*.md" -File | Sort-Object Name
 }
 
 # 1. Verify Prerequisites
@@ -74,38 +121,42 @@ $claudeAgentsDir = "$env:USERPROFILE\.claude\agents"
 $claudeSkillsDir = "$env:USERPROFILE\.claude\skills"
 New-Item -ItemType Directory -Force -Path $claudeAgentsDir, $claudeSkillsDir | Out-Null
 
-$envAgentsDir = "$setupRepoRoot\agents"
-$roles = @("planner", "researcher", "builder", "critic", "designer", "merger")
-
 foreach ($r in $roles) {
     $src = Join-Path $envAgentsDir "$r.md"
     if (Test-Path $src) {
-        $raw = Get-Content -Raw $src
-        $cleanBody = Get-CleanBody $raw
+        $parsed = Parse-Markdown (Read-Utf8 $src)
+        $desc = Get-YamlField $parsed.Frontmatter "description" "RikkaHub-compatible $r role for structured multi-agent work."
         $claudeTarget = Join-Path $claudeAgentsDir "$r.md"
         $claudeModel = "inherit"
         if (Test-Path $claudeTarget) {
-            $existing = Get-Content -Raw $claudeTarget
-            if ($existing -match '(?m)^model:\s*(.+)$') {
-                $claudeModel = $matches[1].Trim()
-            }
+            $existing = Parse-Markdown (Read-Utf8 $claudeTarget)
+            $claudeModel = Get-YamlField $existing.Frontmatter "model" "inherit"
         }
         $claudeContent = @"
 ---
 name: $r
-description: RikkaHub-compatible $r role for structured multi-agent work.
+description: $desc
 model: $claudeModel
 ---
 
-$cleanBody
+$($parsed.Body)
 "@
-        Set-Content -Path $claudeTarget -Value $claudeContent -Force
+        Write-Utf8NoBom $claudeTarget $claudeContent
     }
 }
 
-$srcSkills = "$setupRepoRoot\skills"
+# Copy Claude-native Impeccable specialist agents directly
+if (Test-Path $srcClaudeAgents) {
+    Get-ChildItem -Path $srcClaudeAgents -Filter "impeccable-*.md" -File | ForEach-Object {
+        Copy-Item -Force $_.FullName (Join-Path $claudeAgentsDir $_.Name)
+    }
+}
+
 if (Test-Path $srcSkills) {
     Copy-Item -Recurse -Force "$srcSkills\*" $claudeSkillsDir
+}
+if (Test-Path $srcClaudeSkills) {
+    Copy-Item -Recurse -Force "$srcClaudeSkills\*" $claudeSkillsDir
 }
 Write-Host "[4/6] Claude Code sub-agent roster & skills synced to ~/.claude." -ForegroundColor Green
 
@@ -114,37 +165,34 @@ $codexSkillsDir = "$env:USERPROFILE\.codex\skills"
 New-Item -ItemType Directory -Force -Path $codexSkillsDir | Out-Null
 if (Test-Path $srcSkills) {
     Copy-Item -Recurse -Force "$srcSkills\*" $codexSkillsDir
-    Write-Host "  Shared skills synced to Codex ($codexSkillsDir)." -ForegroundColor Green
 }
+if (Test-Path $srcClaudeSkills) {
+    Copy-Item -Recurse -Force "$srcClaudeSkills\*" $codexSkillsDir
+}
+Write-Host "  Shared skills synced to Codex ($codexSkillsDir)." -ForegroundColor Green
 
 # 6. Global Antigravity configuration (~/.gemini/config)
 $globalGeminiConfig = "$env:USERPROFILE\.gemini\config"
 if (Test-Path $globalGeminiConfig) {
     $globalSkillsJson = Join-Path $globalGeminiConfig "skills.json"
-    $skillsPath = (Join-Path $setupRepoRoot "skills").Replace('\', '/')
-    $skillsConfigContent = @"
-{
-  "entries": [
-    {
-      "path": "$skillsPath"
+    $skillEntries = @()
+    if (Test-Path $srcSkills) {
+        $skillEntries += @{ path = $srcSkills.Replace('\', '/') }
     }
-  ]
-}
-"@
-    Set-Content -Path $globalSkillsJson -Value $skillsConfigContent -Force
+    if (Test-Path $srcClaudeSkills) {
+        $skillEntries += @{ path = $srcClaudeSkills.Replace('\', '/') }
+    }
+    $skillsConfigContent = @{ entries = $skillEntries } | ConvertTo-Json -Depth 4
+    Write-Utf8NoBom $globalSkillsJson $skillsConfigContent
 
     $globalPluginsJson = Join-Path $globalGeminiConfig "plugins.json"
     $pluginPath = $setupRepoRoot.Replace('\', '/')
-    $pluginsConfigContent = @"
-{
-  "entries": [
-    {
-      "path": "$pluginPath"
-    }
-  ]
-}
-"@
-    Set-Content -Path $globalPluginsJson -Value $pluginsConfigContent -Force
+    $pluginsConfigContent = @{
+        entries = @(
+            @{ path = $pluginPath }
+        )
+    } | ConvertTo-Json -Depth 4
+    Write-Utf8NoBom $globalPluginsJson $pluginsConfigContent
 
     Write-Host "  Antigravity global plugin & skills registered in ~/.gemini/config." -ForegroundColor Green
 }
@@ -163,53 +211,59 @@ $runsDir = Join-Path $TargetWorkspace "runs"
 
 New-Item -ItemType Directory -Force -Path $dotAgentsAgents, $dotAgentsRules, $dotAgentsSkills, $dotKilo, $dotVscode, $tasksDir, $runsDir | Out-Null
 
-# Antigravity agents in workspace
-foreach ($r in $roles) {
-    $src = Join-Path $envAgentsDir "$r.md"
-    if (Test-Path $src) {
-        $raw = Get-Content -Raw $src
-        $cleanBody = Get-CleanBody $raw
-        $antigravityTarget = Join-Path $dotAgentsAgents "$r.md"
-        $antigravityModel = "inherit"
-        if (Test-Path $antigravityTarget) {
-            $existing = Get-Content -Raw $antigravityTarget
-            if ($existing -match '(?m)^model:\s*(.+)$') {
-                $antigravityModel = $matches[1].Trim()
-            }
-        }
-        $antigravityContent = @"
+# Antigravity agents in workspace (core 6 + impeccable-* specialists)
+foreach ($agentFile in $allAgentFiles) {
+    $agentId = [System.IO.Path]::GetFileNameWithoutExtension($agentFile.Name)
+    $parsed = Parse-Markdown (Read-Utf8 $agentFile.FullName)
+    $desc = Get-YamlField $parsed.Frontmatter "description" "RikkaHub-compatible $agentId role for structured multi-agent work."
+    $tools = Get-YamlField $parsed.Frontmatter "tools" $defaultTools
+    $antigravityTarget = Join-Path $dotAgentsAgents $agentFile.Name
+    $antigravityModel = "inherit"
+    if (Test-Path $antigravityTarget) {
+        $existing = Parse-Markdown (Read-Utf8 $antigravityTarget)
+        $antigravityModel = Get-YamlField $existing.Frontmatter "model" "inherit"
+    }
+    $antigravityContent = @"
 ---
-name: $r
-description: RikkaHub-compatible $r role for structured multi-agent work.
+name: $agentId
+description: $desc
 subagent: true
 mainAgent: false
 model: $antigravityModel
 commandExecutionPolicy: sandbox
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
+tools: $tools
 ---
 
-$cleanBody
+$($parsed.Body)
 "@
-        Set-Content -Path $antigravityTarget -Value $antigravityContent -Force
-    }
+    Write-Utf8NoBom $antigravityTarget $antigravityContent
 }
 
-# Antigravity rules & skills in workspace
+# Antigravity rules in workspace (preserve existing Path remap table if present)
 $ruleFile = Join-Path $dotAgentsRules "rikkahub-environment.md"
-Set-Content -Path $ruleFile -Value @"
+if ((Test-Path $ruleFile) -and ((Read-Utf8 $ruleFile) -match 'Path remap')) {
+    Write-Host "  Preserved existing Path remap in $ruleFile." -ForegroundColor Gray
+} else {
+    $ruleContent = @"
 # RikkaHub-compatible environment
 
-Read AGENTS.md, CONTRACT.md, and ORCHESTRATION.md as the common workspace policy.
-For multi-unit work, dispatch the planner, researcher, builder, critic, designer, and merger definitions.
-"@ -Force
+Read AGENTS.md, CONTRACT.md, ORCHESTRATION.md, and PROFILES.md as the common workspace policy.
+For multi-unit work, dispatch the planner, researcher, builder, critic, designer, and merger definitions (plus impeccable-* specialists when running the Impeccable craft loop).
+"@
+    Write-Utf8NoBom $ruleFile $ruleContent
+}
 
+# Sync skills (core + .claude/skills such as impeccable)
 if (Test-Path $srcSkills) {
     Copy-Item -Recurse -Force "$srcSkills\*" $dotAgentsSkills
+}
+if (Test-Path $srcClaudeSkills) {
+    Copy-Item -Recurse -Force "$srcClaudeSkills\*" $dotAgentsSkills
 }
 
 $antigravityMcp = Join-Path $dotAgents "mcp_config.json"
 if (-not (Test-Path $antigravityMcp)) {
-    Set-Content -Path $antigravityMcp -Value @"
+    $mcpConfigContent = @'
 {
   "mcpServers": {
     "youdotcom": {
@@ -235,32 +289,32 @@ if (-not (Test-Path $antigravityMcp)) {
     }
   }
 }
-"@ -Force
+'@
+    Write-Utf8NoBom $antigravityMcp $mcpConfigContent
 }
 
-# Kilo Code agents
-foreach ($r in $roles) {
-    $src = Join-Path $envAgentsDir "$r.md"
-    if (Test-Path $src) {
-        $raw = Get-Content -Raw $src
-        $cleanBody = Get-CleanBody $raw
-        $kiloContent = @"
+# Kilo Code agents (core 6 + impeccable-* specialists)
+foreach ($agentFile in $allAgentFiles) {
+    $agentId = [System.IO.Path]::GetFileNameWithoutExtension($agentFile.Name)
+    $parsed = Parse-Markdown (Read-Utf8 $agentFile.FullName)
+    $desc = Get-YamlField $parsed.Frontmatter "description" "RikkaHub $agentId role."
+    $displayName = Format-DisplayName $agentId
+    $kiloContent = @"
 ---
 mode: subagent
-description: RikkaHub $r role.
+description: $desc
 options:
-  displayName: $($r.Substring(0,1).ToUpper() + $r.Substring(1))
-  id: $r
+  displayName: $displayName
+  id: $agentId
 ---
 
-$cleanBody
+$($parsed.Body)
 "@
-        Set-Content -Path (Join-Path $dotKilo "$r.md") -Value $kiloContent -Force
-    }
+    Write-Utf8NoBom (Join-Path $dotKilo $agentFile.Name) $kiloContent
 }
 
-# Sync root protocol docs (CONTRACT.md, ORCHESTRATION.md, ORCHESTRATOR.md)
-$docsToSync = @("CONTRACT.md", "ORCHESTRATION.md", "ORCHESTRATOR.md")
+# Sync root protocol docs (CONTRACT.md, ORCHESTRATION.md, ORCHESTRATOR.md, PROFILES.md)
+$docsToSync = @("CONTRACT.md", "ORCHESTRATION.md", "ORCHESTRATOR.md", "PROFILES.md")
 foreach ($doc in $docsToSync) {
     $srcDoc = Join-Path $setupRepoRoot $doc
     if (Test-Path $srcDoc) {
@@ -273,7 +327,7 @@ foreach ($doc in $docsToSync) {
 $targetAgentsMd = Join-Path $TargetWorkspace "AGENTS.md"
 $srcAgentsMd = Join-Path $setupRepoRoot "AGENTS.md"
 if (Test-Path $targetAgentsMd) {
-    $existingAgentsContent = Get-Content -Raw $targetAgentsMd
+    $existingAgentsContent = Read-Utf8 $targetAgentsMd
     if ($existingAgentsContent -notmatch 'Universal Orchestrator|RikkaHub-compatible') {
         $policyAppend = @'
 
@@ -281,12 +335,14 @@ if (Test-Path $targetAgentsMd) {
 ## Multi-Agent Universal Orchestrator Protocol
 Any active agent functions as the Universal Orchestrator.
 - Triage before tokens: small (solo), medium (solo + cold critic pass), large (full protocol: planner -> fan-out -> critic -> merger).
-- Follow CONTRACT.md, ORCHESTRATION.md, and Code-Quality Gates v4 in knowledge/code-quality.md.
+- Follow CONTRACT.md, ORCHESTRATION.md (v6.1+ merger routing, task groups, per-group review), PROFILES.md, and Code-Quality Gates v4 (15 gates, incl. Gate 15 `tsc`) in `knowledge/code-quality.md`.
+- Maintain disk state in `tasks/UNIT_LEDGER.md`; re-dispatch/reinject a failed role up to 10 sequential failures at max timeout (`1800s`). Where report and disk disagree, disk wins.
+- Definition of Done (hard gate): software repos carry `CONSTITUTION.md` + `scripts/check.sh` (fast, no network, no Docker, scratch DB only); RED-first behaviour changes; no commit while red; push only after critic PASS.
 - Follow Python policy: enforce `uv` (`uv init`, `uv add`, `uv run`).
-- Follow UI/Design policy: use `ai-design-workflow` skill for visual/UI tasks.
+- Follow UI/Design policy: use `ai-design-workflow`, `hallmark`, and the `impeccable` craft-loop skill for visual/UI tasks.
 - Keep commits orchestrator-only and tagged with `[run <runid>]`.
 '@
-        Add-Content -Path $targetAgentsMd -Value $policyAppend
+        Write-Utf8NoBom $targetAgentsMd ($existingAgentsContent + $policyAppend)
         Write-Host "  Appended Multi-Agent protocol to existing AGENTS.md." -ForegroundColor Green
     } else {
         Write-Host "  Existing AGENTS.md already contains Multi-Agent protocol." -ForegroundColor Green
@@ -308,7 +364,7 @@ if (Test-Path $srcKnowledge) {
 # Sync .mcp.json if not present
 $rootMcpTarget = Join-Path $TargetWorkspace ".mcp.json"
 if (-not (Test-Path $rootMcpTarget)) {
-    Set-Content -Path $rootMcpTarget -Value @"
+    $rootMcpContent = @'
 {
   "mcpServers": {
     "youdotcom": {
@@ -319,14 +375,14 @@ if (-not (Test-Path $rootMcpTarget)) {
       "type": "http",
       "url": "https://stitch.googleapis.com/mcp",
       "headers": {
-        "X-Goog-Api-Key": "`${GOOGLE_STITCH_API_KEY}"
+        "X-Goog-Api-Key": "${GOOGLE_STITCH_API_KEY}"
       }
     },
     "21stdev": {
       "type": "http",
       "url": "https://21st.dev/api/mcp",
       "headers": {
-        "x-api-key": "`${TWENTYFIRST_API_KEY}"
+        "x-api-key": "${TWENTYFIRST_API_KEY}"
       }
     },
     "penpot": {
@@ -335,7 +391,8 @@ if (-not (Test-Path $rootMcpTarget)) {
     }
   }
 }
-"@ -Force
+'@
+    Write-Utf8NoBom $rootMcpTarget $rootMcpContent
 }
 
 Write-Host "[6/6] Environment setup successfully completed!" -ForegroundColor Green
