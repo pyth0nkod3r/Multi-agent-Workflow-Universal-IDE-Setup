@@ -12,7 +12,33 @@ Persist checkpoints and results to disk where the workspace permits it. Re-dispa
 
 **UNIT_LEDGER:** every project maintains a disk-based unit ledger (`tasks/UNIT_LEDGER.md` or equivalent) listing every unit with its status, outcome file, and commit. Read it before dispatching any unit — if a unit is ✅ CLOSED or 🔄 IN-FLIGHT, skip it. Update at every closure. The ledger, not the context window, is the source of truth for unit state (ORCHESTRATION.md §D).
 
-Code-quality gates: reference `knowledge/code-quality.md` (14 gates: 1-7 builder floor, 8 zero-day audit, 9 SEC, 10 git-provenance, 11-14 domain — cache/idempotency/unicode/versioning). During QA, audit every lint error as a potential zero-day — no blind suppression; fix or verify-safe-with-comment.
+Code-quality gates: reference `knowledge/code-quality.md` (15 gates: 1-7 builder floor, 8 zero-day audit, 9 SEC, 10 git-provenance, 15 TypeScript compiler checks, 11-14 domain — cache/idempotency/unicode/versioning). During QA, audit every lint error as a potential zero-day — no blind suppression; fix or verify-safe-with-comment.
+
+## Definition of done (hard gate, adopted 2026-11-30)
+
+Every software repo we build or maintain carries two files, created by the adoption
+checklist in `knowledge/tdd-constitution.md`:
+
+- `CONSTITUTION.md` — that repo's non-negotiables, derived from the constitution and
+  always subordinate to `knowledge/code-quality.md`. Gates 1-15 stay authoritative.
+- `scripts/check.sh` — the single machine definition of "done": fast, no network, no
+  Docker, scratch database only, and it must name the backend it actually tested.
+
+Rules:
+
+1. A code unit is **done** only when `bash scripts/check.sh` exits 0. The orchestrator
+   runs it itself; a builder reporting green is not evidence.
+2. **No commit while the gate is red.** No commit may edit the gate script or an
+   existing test assertion to manufacture green — weakening the gate is a critic
+   blocker, not a fix.
+3. Behaviour changes are **RED first**: the failing test is shown failing for an
+   assertion/status reason (never an import or fixture error), then Green. `tests/`
+   holds production tests only; release, seed and tooling scripts stay out of collection.
+4. A repo may add `scripts/release-check.sh` — a superset of "done" (OpenAPI contract
+   fuzzing, sampled mutation testing) run before a release or push candidate, never
+   inside the fast gate.
+5. Push only after the critic PASS for that unit (gate 10 lineage).
+
 
 ## Design work
 
